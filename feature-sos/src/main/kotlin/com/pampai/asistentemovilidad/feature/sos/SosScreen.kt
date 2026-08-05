@@ -20,6 +20,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -29,11 +30,14 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
+import com.pampai.asistentemovilidad.core.audio.SystemTtsAnnouncer
 
 /**
  * MVP de "5. Comunicación entre componentes" / "SOS y guía remota" de
@@ -65,6 +69,19 @@ fun SosScreen(modifier: Modifier = Modifier, onBack: (() -> Unit)? = null) {
 
     var statusMessage by remember { mutableStateOf<String?>(null) }
 
+    val announcer = remember { SystemTtsAnnouncer(appContext) }
+    DisposableEffect(Unit) { onDispose { announcer.shutdown() } }
+    LaunchedEffect(settings.emergencyContactPhone) {
+        announcer.announce(
+            if (settings.emergencyContactPhone.isBlank()) {
+                "Pantalla de S O S. Todavía no configuraste un contacto de emergencia en Ajustes."
+            } else {
+                "Pantalla de S O S. Tocá el botón grande del centro para enviar tu ubicación a " +
+                    settings.emergencyContactName.ifBlank { "tu contacto de emergencia" } + "."
+            },
+        )
+    }
+
     Column(
         modifier = modifier
             .fillMaxSize()
@@ -73,8 +90,14 @@ fun SosScreen(modifier: Modifier = Modifier, onBack: (() -> Unit)? = null) {
         verticalArrangement = Arrangement.Center,
     ) {
         if (onBack != null) {
-            TextButton(onClick = onBack, modifier = Modifier.align(Alignment.Start)) {
-                Text("← Volver")
+            TextButton(
+                onClick = {
+                    announcer.announce("Volviendo a inicio")
+                    onBack()
+                },
+                modifier = Modifier.align(Alignment.Start),
+            ) {
+                Text("← Volver", fontSize = 20.sp)
             }
         }
 
@@ -96,6 +119,7 @@ fun SosScreen(modifier: Modifier = Modifier, onBack: (() -> Unit)? = null) {
                 val phone = settings.emergencyContactPhone
                 if (phone.isBlank()) {
                     statusMessage = "Falta configurar el contacto de emergencia."
+                    announcer.announce(statusMessage!!)
                     return@Button
                 }
                 val location = lastKnownLocation(context)
@@ -113,13 +137,22 @@ fun SosScreen(modifier: Modifier = Modifier, onBack: (() -> Unit)? = null) {
                     putExtra("sms_body", body)
                 }
                 runCatching { context.startActivity(intent) }
-                    .onFailure { statusMessage = "No se encontró una app de mensajes para enviar el SOS." }
+                    .onFailure {
+                        statusMessage = "No se encontró una app de mensajes para enviar el SOS."
+                        announcer.announce(statusMessage!!)
+                    }
             },
             colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFB00020)),
             shape = CircleShape,
-            modifier = Modifier.size(160.dp),
+            modifier = Modifier.size(220.dp),
         ) {
-            Text("Enviar\nSOS", textAlign = TextAlign.Center, color = Color.White)
+            Text(
+                "Enviar\nSOS",
+                fontSize = 32.sp,
+                fontWeight = FontWeight.Bold,
+                textAlign = TextAlign.Center,
+                color = Color.White,
+            )
         }
 
         statusMessage?.let { message ->

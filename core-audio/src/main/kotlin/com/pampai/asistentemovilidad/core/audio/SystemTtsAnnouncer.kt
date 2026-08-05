@@ -8,6 +8,7 @@ class SystemTtsAnnouncer(context: Context) : AlertAnnouncer {
 
     private var ready = false
     private var pendingRate = 1.0f
+    private var pendingText: String? = null
 
     private val tts: TextToSpeech = TextToSpeech(context.applicationContext) { status ->
         if (status == TextToSpeech.SUCCESS) {
@@ -23,10 +24,20 @@ class SystemTtsAnnouncer(context: Context) : AlertAnnouncer {
         }
         tts.setSpeechRate(pendingRate)
         ready = true
+        pendingText?.let { text ->
+            tts.speak(text, TextToSpeech.QUEUE_FLUSH, null, ALERT_UTTERANCE_ID)
+            pendingText = null
+        }
     }
 
     override fun announce(text: String) {
-        if (!ready) return
+        // El motor tarda en bindear al arrancar; guardamos el último pedido en
+        // vez de perderlo, para que el anuncio de "entré a esta pantalla" no
+        // se pierda en silencio si llega antes de onEngineReady().
+        if (!ready) {
+            pendingText = text
+            return
+        }
         tts.speak(text, TextToSpeech.QUEUE_FLUSH, null, ALERT_UTTERANCE_ID)
     }
 

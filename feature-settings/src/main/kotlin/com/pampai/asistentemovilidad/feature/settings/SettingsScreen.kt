@@ -18,6 +18,8 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -26,8 +28,10 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
+import com.pampai.asistentemovilidad.core.audio.SystemTtsAnnouncer
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -45,10 +49,26 @@ fun SettingsScreen(modifier: Modifier = Modifier, onBack: (() -> Unit)? = null) 
 
     val timeFormat = remember { SimpleDateFormat("HH:mm:ss", Locale.getDefault()) }
 
+    val announcer = remember { SystemTtsAnnouncer(appContext) }
+    DisposableEffect(Unit) { onDispose { announcer.shutdown() } }
+    LaunchedEffect(Unit) {
+        announcer.announce(
+            "Ajustes. Podés cambiar la velocidad de voz, si se anuncia el lado del obstáculo, " +
+                "el contacto de emergencia para el S O S, y escuchar el historial de alertas.",
+        )
+    }
+
     LazyColumn(modifier = modifier.fillMaxSize().padding(16.dp)) {
         item {
             if (onBack != null) {
-                TextButton(onClick = onBack) { Text("← Volver") }
+                TextButton(
+                    onClick = {
+                        announcer.announce("Volviendo a inicio")
+                        onBack()
+                    },
+                ) {
+                    Text("← Volver", fontSize = 20.sp)
+                }
             }
             Text("Ajustes", style = MaterialTheme.typography.headlineSmall)
         }

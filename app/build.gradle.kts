@@ -53,6 +53,7 @@ android {
 
 dependencies {
     implementation(project(":core-common"))
+    implementation(project(":core-audio"))
     implementation(project(":feature-navigation"))
     implementation(project(":feature-sos"))
     implementation(project(":feature-settings"))

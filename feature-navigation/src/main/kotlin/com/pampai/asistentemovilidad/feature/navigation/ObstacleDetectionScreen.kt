@@ -30,11 +30,13 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalLifecycleOwner
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.LifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
+import com.pampai.asistentemovilidad.core.audio.SystemTtsAnnouncer
 import com.pampai.asistentemovilidad.core.common.model.DetectedObstacle
 import java.util.concurrent.Executors
 
@@ -66,6 +68,12 @@ fun ObstacleDetectionScreen(modifier: Modifier = Modifier, onBack: (() -> Unit)?
         if (!hasCameraPermission) permissionLauncher.launch(Manifest.permission.CAMERA)
     }
 
+    val screenAnnouncer = remember { SystemTtsAnnouncer(appContext) }
+    DisposableEffect(Unit) { onDispose { screenAnnouncer.shutdown() } }
+    LaunchedEffect(Unit) {
+        screenAnnouncer.announce("Detección de obstáculos activada. Apuntá la cámara hacia adelante.")
+    }
+
     Box(modifier.fillMaxSize()) {
         if (hasCameraPermission) {
             CameraPreviewWithAnalysis(
@@ -81,12 +89,15 @@ fun ObstacleDetectionScreen(modifier: Modifier = Modifier, onBack: (() -> Unit)?
             )
             if (onBack != null) {
                 TextButton(
-                    onClick = onBack,
+                    onClick = {
+                        screenAnnouncer.announce("Volviendo a inicio")
+                        onBack()
+                    },
                     modifier = Modifier
                         .align(Alignment.TopStart)
                         .background(Color.Black.copy(alpha = 0.4f)),
                 ) {
-                    Text("← Volver", color = Color.White)
+                    Text("← Volver", color = Color.White, fontSize = 20.sp)
                 }
             }
         } else {

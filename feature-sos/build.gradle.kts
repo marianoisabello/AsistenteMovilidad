@@ -37,6 +37,7 @@ android {
 dependencies {
     implementation(project(":core-common"))
     implementation(project(":core-data"))
+    implementation(project(":core-audio"))
 
     implementation(libs.core.ktx)
     implementation(libs.activity.compose)
