@@ -1,9 +1,11 @@
 # Contexto del proyecto — léeme primero
 
 Este archivo es el punto de entrada para cualquier agente o desarrollador que retome este
-repositorio. Para el diseño técnico completo, ver [`arquitectura.md`](./arquitectura.md) (mismo
-directorio). Para el detalle narrativo original con diagramas, ver los `.docx`/`.pdf` en
-`../invidentes/outputs/`.
+repositorio. Para el diseño técnico completo ver [`arquitectura.md`](./arquitectura.md) (mismo
+directorio): su **Parte A** documenta la arquitectura real del código (módulos, dependencias,
+flujos, herramientas de build) y su **Parte B** la visión completa del sistema (bastón + app +
+audífono + nube) tal como fue diseñada. Para el detalle narrativo original con diagramas, ver los
+`.docx`/`.pdf` en `../invidentes/outputs/`.
 
 ## Qué es esto
 
@@ -86,6 +88,13 @@ usa un `Channel` + una sola coroutine escritora que hace batching por 500 ms / 5
 tocar Room (WAL) — el mismo patrón "persistir es copiar, no esperar" documentado, aplicado a una
 sola tabla (`eventos_alerta`) en vez del esquema completo.
 
+5. **Accesibilidad**: `HomeScreen`, `SettingsScreen`, `SosScreen` y `ObstacleDetectionScreen` se
+   anuncian por voz solas al abrirse (qué pantalla es, qué opciones hay) y confirman en voz la
+   opción elegida antes de navegar — pensado para usarse sin ver la pantalla. Los botones son de
+   ancho completo y letra grande. Esto corrigió además un bug real en `SystemTtsAnnouncer`: los
+   anuncios pedidos antes de que el motor de TTS terminara de inicializar se perdían en silencio
+   (justo el caso de "anunciar apenas se abre la pantalla"); ahora se encola el último pedido.
+
 Esto valida el camino crítico "captura → clasificación → decisión → voz" (arquitectura.md §7.1)
 **con un solo dispositivo** (el teléfono hace de bastón y de app a la vez), más un primer circuito
 de persistencia/ajustes/SOS **sin bastón, sin BLE y sin el backend en la nube real**.
@@ -131,11 +140,13 @@ librerías nativas de MediaPipe). Si al recompilar aparece
 `feature-navigation`, es porque falta la dependencia `guava` que ya está declarada en
 `gradle/libs.versions.toml` — revisar que no se haya perdido en un merge.
 
-**Probado en dispositivo real** (Samsung SM-S942B, vía `adb install`): la primera versión
-(solo cámara + voz) se instaló y funcionó — detecta objetos y anuncia por voz correctamente. La
-versión con navegación completa (Inicio/SOS/Ajustes + Room/DataStore) compila limpio pero
-**todavía no se reinstaló/probó en el dispositivo** — es el próximo paso apenas se reconecte el
-celular por USB.
+**Probado en dispositivo real** (Samsung SM-S942B, vía `adb install` + `adb shell am start`):
+- La primera versión (solo cámara + voz) se instaló y el usuario confirmó que detecta objetos y
+  anuncia por voz correctamente.
+- La versión con navegación completa (Inicio/SOS/Ajustes + Room/DataStore) y la de accesibilidad
+  (botones grandes + menús hablados) se instalaron y abrieron sin errores en el mismo dispositivo;
+  la confirmación de que el flujo completo "se siente bien" (volumen, tamaño de botones, que se
+  escuchen los anuncios) queda a criterio del usuario en la próxima prueba.
 
 ## Fuente de verdad si algo no coincide
 

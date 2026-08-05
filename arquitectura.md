@@ -8,6 +8,147 @@
 > el código fuente (librería `docx`) que generó cada documento y sirven como fuente de verdad si
 > este resumen y el `.docx` llegaran a divergir.
 
+## Parte A — Arquitectura implementada hoy (código real en este repo)
+
+### A.1 Qué hace la app hoy, en una frase
+
+Una app Android **standalone** (sin bastón, sin audífono BLE, sin backend en la nube) que usa la
+cámara, el micrófono/parlante y el GPS del propio teléfono para probar de punta a punta el camino
+crítico "ver → avisar" de la Parte B, más un SOS por SMS y ajustes persistentes — con las 4
+pantallas pensadas para poder operarse sin ver el celular (cada una se anuncia y confirma por voz).
+
+### A.2 Módulos y dependencias (grafo real)
+
+```
+:app
+ ├── :core-common
+ ├── :core-audio
+ ├── :feature-navigation ──┬── :core-common
+ │                          ├── :core-ml
+ │                          ├── :core-audio
+ │                          └── :core-data
+ ├── :feature-sos ──────────┬── :core-common
+ │                          ├── :core-data
+ │                          └── :core-audio
+ └── :feature-settings ─────┬── :core-common
+                             ├── :core-data
+                             └── :core-audio
+
+:core-ble    → :core-common   (sin código todavía; solo build.gradle.kts + manifest con permisos BLE)
+:core-data   → :core-common
+:core-ml     → :core-common
+:core-audio  → :core-common
+:core-common → (no depende de otros módulos del proyecto)
+```
+
+Regla que se mantuvo en todo el proyecto: `:app` no tiene lógica propia más allá de
+`MainActivity` (el `NavHost`) y `HomeScreen` — toda la lógica vive en los `core-*`/`feature-*`.
+Ningún `feature-*` depende de otro `feature-*`; se comunican solo a través de `:app` (navegación)
+y de los `core-*` compartidos (datos y ajustes).
+
+### A.3 Tecnologías reales por módulo
+
+Versiones exactas en `gradle/libs.versions.toml`. Kotlin 1.9.24, AGP 8.5.2, compileSdk/targetSdk
+34, minSdk 26, Compose BOM 2024.06.00 en todas las capas de UI (Jetpack Compose + Material3).
+
+| Módulo | Qué contiene | Tecnologías |
+|---|---|---|
+| `:core-common` | Modelos de dominio puros (`DetectedObstacle`, `Side`) | Kotlin puro |
+| `:core-ml` | Clasificador de obstáculos | MediaPipe Tasks Vision 0.10.14 (`ObjectDetector`), modelo **EfficientDet-Lite0** embebido en `core-ml/src/main/assets/models/` (sin red) |
+| `:core-audio` | Texto a voz | `android.speech.tts.TextToSpeech` (motor del sistema), es_AR con fallback a es_ES |
+| `:core-data` | Persistencia | Room 2.6.1 (SQLite, WAL) + KSP para el compilador de Room, DataStore Preferences 1.1.1, WorkManager 2.9.0 (declarado, sin uso aún) |
+| `:core-ble` | — (stub) | Sin código; manifest reserva `BLUETOOTH_SCAN`/`BLUETOOTH_CONNECT` |
+| `:feature-navigation` | Pantalla de detección | CameraX 1.3.4 (`core`, `camera2`, `lifecycle`, `view`) + Guava 32.1.3-android (`ListenableFuture` de `ProcessCameraProvider`) |
+| `:feature-settings` | Pantalla de Ajustes | Compose Material3, `collectAsStateWithLifecycle` |
+| `:feature-sos` | Pantalla de SOS | `android.location.LocationManager`, `Intent.ACTION_SENDTO` (SMS) |
+| `:app` | Shell / navegación | Navigation Compose 2.7.7, Activity Compose 1.9.1 |
+
+### A.4 Flujos implementados (con clases reales)
+
+**Flujo 1 — Detección de obstáculos y voz**
+```
+HomeScreen ("Detectar obstáculos")
+  → ObstacleDetectionScreen         (:feature-navigation)
+      → CameraX ImageAnalysis (cámara trasera) → Bitmap por frame
+      → ObstacleDetectionViewModel.onFrameAnalyzed()
+          → MediaPipeObstacleClassifier.classify()   (:core-ml)
+          → si cambió el obstáculo principal o pasaron >3 s:
+              → SystemTtsAnnouncer.announce()          (:core-audio)
+              → AlertHistoryRepository.record()        (:core-data, async, por lotes)
+      → respeta velocidad de voz / modo verboso leídos de UserPreferencesRepository
+```
+
+**Flujo 2 — Ajustes**
+```
+HomeScreen ("Ajustes") → SettingsScreen          (:feature-settings)
+  → SettingsViewModel lee/escribe UserPreferencesRepository (DataStore)
+  → lista "Últimas alertas" ← AlertHistoryRepository.recentEvents() (Room, Flow reactivo)
+```
+
+**Flujo 3 — SOS**
+```
+HomeScreen ("SOS") → SosScreen                    (:feature-sos)
+  → SosViewModel lee el contacto de emergencia de UserPreferencesRepository
+  → botón → LocationManager.getLastKnownLocation() + Intent.ACTION_SENDTO ("smsto:")
+  → el usuario confirma el envío en su propia app de SMS (nada se manda automáticamente;
+    no requiere el permiso SEND_SMS)
+```
+
+**Accesibilidad transversal**: `HomeScreen`, `SettingsScreen`, `SosScreen` y
+`ObstacleDetectionScreen` instancian cada una su propio `SystemTtsAnnouncer`, anuncian su
+contenido al entrar (`LaunchedEffect(Unit)`) y confirman en voz la opción elegida antes de
+navegar. Los botones son de ancho completo y letra grande (Inicio: 120dp de alto; SOS: círculo de
+220dp). `SystemTtsAnnouncer` encola el último texto pedido si el motor de TTS todavía no terminó
+de inicializar, para que estos anuncios "apenas entré a la pantalla" no se pierdan en silencio.
+
+### A.5 Modelo de datos implementado (vs. el diseño completo — Parte B §8)
+
+Room, base `asistente_movilidad.db`, modo WAL, **una sola tabla** hoy:
+
+| Tabla | Columnas | Notas |
+|---|---|---|
+| `eventos_alerta` | `id, timestampMs, label, confidence, side` | Versión mínima: sin `sesion_id`, `respuesta` ni `modelo_version` — no hay lazo de feedback todavía |
+
+`AlertHistoryRepository` implementa el patrón "persistir es copiar, no esperar" de la Parte B
+§8.1: un `Channel(capacity = 256)` + una sola coroutine que hace `insertAll()` en lotes de hasta
+50 eventos o cada 500 ms (lo primero que ocurra) — el mismo diseño documentado, aplicado a esta
+única tabla en vez del esquema completo.
+
+DataStore (`user_settings`), claves: `speech_rate` (Float), `verbose_feedback` (Boolean),
+`emergency_contact_name` / `emergency_contact_phone` (String).
+
+Faltan del esquema completo (Parte B §8.2): `feedback_ml`, `sesiones_navegacion`, `zonas_riesgo`,
+`dispositivos`, `outbox`, `modelos_ml`.
+
+### A.6 Herramientas de build y despliegue
+
+- **JDK**: Temurin 17 (`scoop install temurin17-jdk`).
+- **Gradle**: wrapper generado apuntando a **8.7** (compatible con AGP 8.5.2; el proyecto no traía
+  wrapper) — `./gradlew :app:assembleDebug` genera `app/build/outputs/apk/debug/app-debug.apk`.
+- **Android SDK**: cmdline-tools vía scoop (`android-clt`), `build-tools` 34.0.0. Ruta en
+  `local.properties` → `sdk.dir` (no versionado, es local a cada máquina).
+- **Instalación en dispositivo**: `adb install -r app-debug.apk` +
+  `adb shell am start -n com.pampai.asistentemovilidad/.MainActivity`. Probado en un Samsung
+  SM-S942B por USB (requiere depuración USB + autorizar la huella RSA en el celular).
+- **Sin CI todavía**: no hay GitHub Actions ni firma de release configurada; solo `assembleDebug`.
+- **Repositorio**: público en GitHub, https://github.com/marianoisabello/AsistenteMovilidad
+  (rama `master`). `.gitignore` excluye `build/`, `.gradle/` y `local.properties`.
+
+### A.7 Qué falta para llegar al diseño completo de la Parte B
+
+Ver `context.md` § "Qué falta" para la lista viva (se actualiza más seguido que este documento).
+En resumen: `core-ble` real, el esquema de datos completo + sincronización con la nube, Sprint 2
+de ML (YOLO26-N / Depth Anything / SegFormer / detección de caídas), Piper TTS + Vosk ASR, y todo
+el backend en la nube — ninguna de esas piezas tiene código todavía.
+
+---
+
+## Parte B — Arquitectura objetivo (visión completa del sistema, según los documentos de diseño)
+
+> A partir de acá, todo el contenido describe el **sistema completo tal como fue diseñado**
+> (bastón + app + audífono + nube), no necesariamente lo que ya está construido — eso está en la
+> Parte A de arriba.
+
 ## 1. Pregunta de diseño
 
 > "¿Cómo podríamos disminuir los inconvenientes que tienen las personas no videntes al momento de
@@ -217,9 +358,9 @@ con backoff exponencial.
 - Ubicación en vivo: solo durante SOS/guía remota, con consentimiento explícito, no se almacena
   localmente.
 
-**Este esquema de datos (Room/SQLite, outbox, WorkManager) todavía no está implementado en el
-código — ver `context.md` § Pendiente. El módulo `core-data` solo tiene las dependencias
-declaradas.**
+**Del esquema completo de arriba, hoy solo existe `eventos_alerta` (versión mínima) y
+`config_usuario` (como DataStore, no como tabla) — ver Parte A §A.5 para el detalle de qué se
+implementó y qué falta (`outbox`, `zonas_riesgo`, sincronización con WorkManager, etc.).**
 
 ## 9. Decisiones de arquitectura
 
