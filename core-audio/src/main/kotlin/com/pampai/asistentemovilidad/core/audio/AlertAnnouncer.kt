@@ -9,5 +9,8 @@ interface AlertAnnouncer {
     /** Anuncia [text], interrumpiendo cualquier locución anterior: una alerta de seguridad tiene prioridad absoluta. */
     fun announce(text: String)
 
+    /** [rate] 1.0 = velocidad normal, según la preferencia del usuario en Ajustes. */
+    fun setSpeechRate(rate: Float)
+
     fun shutdown()
 }

@@ -54,6 +54,8 @@ android {
 dependencies {
     implementation(project(":core-common"))
     implementation(project(":feature-navigation"))
+    implementation(project(":feature-sos"))
+    implementation(project(":feature-settings"))
 
     implementation(libs.core.ktx)
     implementation(libs.lifecycle.runtime.ktx)
@@ -63,6 +65,7 @@ dependencies {
     implementation(libs.compose.ui.graphics)
     implementation(libs.compose.ui.tooling.preview)
     implementation(libs.compose.material3)
+    implementation(libs.navigation.compose)
 
     debugImplementation(libs.compose.ui.tooling)
     debugImplementation(libs.compose.ui.test.manifest)

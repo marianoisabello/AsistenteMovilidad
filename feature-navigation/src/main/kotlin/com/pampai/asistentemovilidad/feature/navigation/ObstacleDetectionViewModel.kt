@@ -3,13 +3,17 @@ package com.pampai.asistentemovilidad.feature.navigation
 import android.graphics.Bitmap
 import android.os.SystemClock
 import androidx.lifecycle.ViewModel
+import androidx.lifecycle.viewModelScope
 import com.pampai.asistentemovilidad.core.audio.AlertAnnouncer
 import com.pampai.asistentemovilidad.core.common.model.DetectedObstacle
 import com.pampai.asistentemovilidad.core.common.model.Side
+import com.pampai.asistentemovilidad.core.data.AlertHistoryRepository
+import com.pampai.asistentemovilidad.core.data.settings.UserPreferencesRepository
 import com.pampai.asistentemovilidad.core.ml.ObstacleClassifier
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.launch
 
 /**
  * Camino crítico de la Figura 4 de arquitectura.md, simplificado para un solo
@@ -19,6 +23,8 @@ import kotlinx.coroutines.flow.asStateFlow
 class ObstacleDetectionViewModel(
     private val classifier: ObstacleClassifier,
     private val announcer: AlertAnnouncer,
+    private val alertHistory: AlertHistoryRepository,
+    userPreferences: UserPreferencesRepository,
 ) : ViewModel() {
 
     private val _detections = MutableStateFlow<List<DetectedObstacle>>(emptyList())
@@ -26,6 +32,16 @@ class ObstacleDetectionViewModel(
 
     private var lastAnnouncedLabel: String? = null
     private var lastAnnouncedAtMs: Long = 0L
+    private var verboseFeedback = true
+
+    init {
+        viewModelScope.launch {
+            userPreferences.settings.collect { settings ->
+                announcer.setSpeechRate(settings.speechRate)
+                verboseFeedback = settings.verboseFeedback
+            }
+        }
+    }
 
     /** Se llama desde el analizador de CameraX, en un hilo de fondo. */
     fun onFrameAnalyzed(frame: Bitmap) {
@@ -40,12 +56,18 @@ class ObstacleDetectionViewModel(
         val cooldownElapsed = now - lastAnnouncedAtMs > ANNOUNCE_COOLDOWN_MS
         if (!changedObstacle && !cooldownElapsed) return
 
-        val sideText = when (obstacle.side) {
-            Side.LEFT -> "a la izquierda"
-            Side.RIGHT -> "a la derecha"
-            Side.CENTER -> "adelante"
+        val text = if (verboseFeedback) {
+            val sideText = when (obstacle.side) {
+                Side.LEFT -> "a la izquierda"
+                Side.RIGHT -> "a la derecha"
+                Side.CENTER -> "adelante"
+            }
+            "${obstacle.label} $sideText"
+        } else {
+            obstacle.label
         }
-        announcer.announce("${obstacle.label} $sideText")
+        announcer.announce(text)
+        alertHistory.record(obstacle.label, obstacle.confidence, obstacle.side.name)
         lastAnnouncedLabel = obstacle.label
         lastAnnouncedAtMs = now
     }

@@ -16,6 +16,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -43,7 +44,7 @@ import java.util.concurrent.Executors
  * plan de puesta en marcha de Seleccion_Algoritmos_ML_App_Movil.docx).
  */
 @Composable
-fun ObstacleDetectionScreen(modifier: Modifier = Modifier) {
+fun ObstacleDetectionScreen(modifier: Modifier = Modifier, onBack: (() -> Unit)? = null) {
     val context = LocalContext.current
     val appContext = remember { context.applicationContext }
     val lifecycleOwner = LocalLifecycleOwner.current
@@ -78,6 +79,16 @@ fun ObstacleDetectionScreen(modifier: Modifier = Modifier) {
                     .align(Alignment.BottomStart)
                     .padding(16.dp),
             )
+            if (onBack != null) {
+                TextButton(
+                    onClick = onBack,
+                    modifier = Modifier
+                        .align(Alignment.TopStart)
+                        .background(Color.Black.copy(alpha = 0.4f)),
+                ) {
+                    Text("← Volver", color = Color.White)
+                }
+            }
         } else {
             Text(
                 text = "La app necesita la cámara para detectar obstáculos.",

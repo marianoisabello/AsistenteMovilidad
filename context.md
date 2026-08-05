@@ -27,10 +27,10 @@ No videntes/
 │   ├── core-ml/            ← clasificador de obstáculos (MediaPipe/TFLite)
 │   ├── core-audio/         ← anuncios por voz (TTS)
 │   ├── core-ble/           ← comunicación con bastón/audífono — STUB, sin código aún
-│   ├── core-data/          ← persistencia Room/SQLite — STUB, sin código aún
-│   ├── feature-navigation/ ← pantalla de detección de obstáculos (implementada)
-│   ├── feature-sos/        ← botón SOS y guía remota — STUB
-│   └── feature-settings/   ← ajustes de usuario — STUB
+│   ├── core-data/          ← Room (historial de alertas) + DataStore (ajustes de usuario)
+│   ├── feature-navigation/ ← pantalla de detección de obstáculos
+│   ├── feature-sos/        ← botón SOS (SMS con ubicación al contacto de emergencia)
+│   └── feature-settings/   ← pantalla de Ajustes (voz, feedback, contacto SOS, historial)
 └── invidentes/              ← workspace de la sesión que diseñó la arquitectura
     └── outputs/
         ├── Arquitectura_Sistema_Asistencia_No_Videntes.{docx,pdf}
@@ -58,42 +58,54 @@ No videntes/
   `gradle/libs.versions.toml` para el catálogo completo de versiones — ya estaba armado para
   encajar con el stack tecnológico documentado antes de que existiera código).
 
-## Qué implementa el código hoy (2026-08, "Sprint 1" del plan de ML)
+## Qué implementa el código hoy (2026-08, "Sprint 1" del plan de ML + navegación completa)
 
-Vertical slice funcional de punta a punta, sin bastón ni nube reales:
+Sin bastón ni nube reales, pero con las 3 pantallas del wireframe original navegables entre sí:
 
-1. `MainActivity` (`:app`) pide permiso de cámara y muestra `ObstacleDetectionScreen`.
+1. `MainActivity` (`:app`) arranca en `HomeScreen` ("Inicio"), con botones a Detección, SOS y
+   Ajustes — usa `NavHost` de Navigation Compose. Cada pantalla hija recibe un `onBack` y no
+   depende del `NavController` directamente (queda desacoplada de `:app`).
 2. `ObstacleDetectionScreen` (`:feature-navigation`) abre la **cámara del teléfono** con CameraX
-   como reemplazo simulado del bastón (así lo indica el plan de puesta en marcha del doc de
-   selección de ML: *"Sprint 1 — prototipo: valida el pipeline completo con hardware simulado (la
-   cámara del teléfono)"*).
-3. Cada frame se pasa a `ObstacleDetectionViewModel.onFrameAnalyzed`, que llama a
-   `MediaPipeObstacleClassifier` (`:core-ml`) — MediaPipe Object Detector con el modelo
-   **EfficientDet-Lite0**, embebido en `core-ml/src/main/assets/models/efficientdet_lite0.tflite`
-   (no requiere descarga ni internet en runtime).
-4. El resultado se muestra como overlay de texto sobre el preview y, si cambió el obstáculo
-   principal o pasaron >3 s, se anuncia por voz vía `SystemTtsAnnouncer` (`:core-audio`, TTS del
-   sistema Android en español — el fallback documentado, no Piper todavía).
+   como reemplazo simulado del bastón (Sprint 1 del doc de selección de ML). Cada frame va a
+   `ObstacleDetectionViewModel.onFrameAnalyzed` → `MediaPipeObstacleClassifier` (`:core-ml`,
+   EfficientDet-Lite0 embebido en assets, sin red) → overlay de texto + anuncio por voz.
+   Cada alerta efectivamente anunciada se registra de forma async en `AlertHistoryRepository`
+   (`:core-data`) y respeta la velocidad de voz / nivel de detalle configurados en Ajustes.
+3. `SettingsScreen` (`:feature-settings`): slider de velocidad de voz, switch para incluir el lado
+   del obstáculo en el anuncio, formulario de contacto de emergencia, y lista de "Últimas alertas"
+   leída de Room. Todo persiste vía `UserPreferencesRepository` (DataStore) y
+   `AlertHistoryRepository` (Room), ambos en `:core-data`.
+4. `SosScreen` (`:feature-sos`): botón grande que arma un SMS (`Intent.ACTION_SENDTO`) con la
+   última ubicación conocida al contacto de emergencia configurado en Ajustes. **No es el SOS real
+   de la arquitectura** (esa requiere el backend en la nube con WebSocket + push, sección 5/4.4 de
+   `arquitectura.md`) — es un puente funcional que no manda nada sin que el usuario confirme en su
+   app de mensajes, y no necesita el permiso `SEND_SMS`.
 
-Esto valida el camino crítico "captura → clasificación → decisión → voz" descripto en la
-sección 7.1 de `arquitectura.md`, pero **con un solo dispositivo** (el teléfono hace de bastón y
-de app a la vez) y **sin persistencia, sin BLE, sin nube**.
+`:core-data` implementa el diseño de arquitectura.md §8 en miniatura: `AlertHistoryRepository`
+usa un `Channel` + una sola coroutine escritora que hace batching por 500 ms / 50 eventos antes de
+tocar Room (WAL) — el mismo patrón "persistir es copiar, no esperar" documentado, aplicado a una
+sola tabla (`eventos_alerta`) en vez del esquema completo.
+
+Esto valida el camino crítico "captura → clasificación → decisión → voz" (arquitectura.md §7.1)
+**con un solo dispositivo** (el teléfono hace de bastón y de app a la vez), más un primer circuito
+de persistencia/ajustes/SOS **sin bastón, sin BLE y sin el backend en la nube real**.
 
 ## Qué falta (fiel al plan de puesta en marcha del doc de ML + al resto de la arquitectura)
 
 - **`core-ble`**: protocolo GATT real con el bastón/audífono (hoy no existe hardware ni firmware;
   cuando exista, este módulo reemplaza a la cámara del teléfono como fuente de frames/ToF/IMU).
-- **`core-data`**: implementar el esquema Room/SQLite de la sección 8.2 de `arquitectura.md`
-  (`eventos_alerta`, `feedback_ml`, `zonas_riesgo`, `outbox`, etc.), el writer por lotes y la
-  sincronización con WorkManager. Las dependencias ya están declaradas en su `build.gradle.kts`.
-- **`feature-sos`**: botón/comando de voz de emergencia, envío de ubicación al familiar.
-- **`feature-settings`**: pantalla de Ajustes (velocidad de alertas, tipo de feedback, contactos
-  SOS) — la 3ª pantalla del wireframe original.
+- **`core-data`**: hoy solo tiene `eventos_alerta` y `config_usuario` (DataStore). Faltan
+  `feedback_ml`, `sesiones_navegacion`, `zonas_riesgo`, `dispositivos`, `outbox` y `modelos_ml`
+  del esquema completo de arquitectura.md §8.2, más la sincronización real con WorkManager (hoy no
+  hay nube con la que sincronizar).
 - **Sprint 2 de ML**: migrar de EfficientDet-Lite0 a YOLO26-N afinado, sumar detector de
   semáforos/cruces, Depth Anything V2, SegFormer-B0 (superficie caminable) y el detector de
   caídas por IMU (hoy no hay IMU real, viene con el bastón).
 - **Voz**: reemplazar el TTS del sistema por Piper (es_ES/es_MX vía sherpa-onnx) y el
-  reconocimiento de comandos por Vosk (hoy no hay ASR implementado en absoluto).
+  reconocimiento de comandos por Vosk (hoy no hay ASR implementado en absoluto; la app es 100%
+  táctil, no por voz como pide el wireframe original).
+- **SOS real**: reemplazar el intent de SMS por el canal WebSocket + push + guía remota descripto
+  en arquitectura.md §4.4/§5 — requiere que exista el backend.
 - **Backend en la nube**: no existe ningún código de backend todavía (ver sección 11 de
   `arquitectura.md` para el stack propuesto: FastAPI + PostgreSQL/PostGIS + pipeline de
   reentrenamiento).
@@ -119,10 +131,11 @@ librerías nativas de MediaPipe). Si al recompilar aparece
 `feature-navigation`, es porque falta la dependencia `guava` que ya está declarada en
 `gradle/libs.versions.toml` — revisar que no se haya perdido en un merge.
 
-**Limitación conocida**: la compilación y el empaquetado están verificados, pero el pipeline de
-cámara + MediaPipe todavía no se probó corriendo en un dispositivo/emulador real — instalar el
-APK y validar que la detección y el anuncio por voz funcionen en vivo es el próximo paso antes de
-dar por buena la Fase 1.
+**Probado en dispositivo real** (Samsung SM-S942B, vía `adb install`): la primera versión
+(solo cámara + voz) se instaló y funcionó — detecta objetos y anuncia por voz correctamente. La
+versión con navegación completa (Inicio/SOS/Ajustes + Room/DataStore) compila limpio pero
+**todavía no se reinstaló/probó en el dispositivo** — es el próximo paso apenas se reconecte el
+celular por USB.
 
 ## Fuente de verdad si algo no coincide
 

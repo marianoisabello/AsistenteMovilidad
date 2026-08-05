@@ -38,6 +38,7 @@ dependencies {
     implementation(project(":core-common"))
     implementation(project(":core-ml"))
     implementation(project(":core-audio"))
+    implementation(project(":core-data"))
 
     implementation(libs.core.ktx)
     implementation(libs.activity.compose)
