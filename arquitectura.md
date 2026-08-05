@@ -54,7 +54,7 @@ Versiones exactas en `gradle/libs.versions.toml`. Kotlin 1.9.24, AGP 8.5.2, comp
 | Módulo | Qué contiene | Tecnologías |
 |---|---|---|
 | `:core-common` | Modelos de dominio puros (`DetectedObstacle`, `Side`) | Kotlin puro |
-| `:core-ml` | Clasificador de obstáculos | MediaPipe Tasks Vision 0.10.14 (`ObjectDetector`), modelo **EfficientDet-Lite0** embebido en `core-ml/src/main/assets/models/` (sin red) |
+| `:core-ml` | Clasificador de obstáculos | TensorFlow Lite 2.16.1 (`Interpreter` crudo), modelo **YOLO26-N INT8** (Ultralytics, exportado con LiteRT-Torch) embebido en `core-ml/src/main/assets/models/` (sin red); `CocoLabels` traduce las 80 clases a español |
 | `:core-audio` | Texto a voz | `android.speech.tts.TextToSpeech` (motor del sistema), es_AR con fallback a es_ES |
 | `:core-data` | Persistencia | Room 2.6.1 (SQLite, WAL) + KSP para el compilador de Room, DataStore Preferences 1.1.1, WorkManager 2.9.0 (declarado, sin uso aún) |
 | `:core-ble` | — (stub) | Sin código; manifest reserva `BLUETOOTH_SCAN`/`BLUETOOTH_CONNECT` |
@@ -71,7 +71,8 @@ HomeScreen ("Detectar obstáculos")
   → ObstacleDetectionScreen         (:feature-navigation)
       → CameraX ImageAnalysis (cámara trasera) → Bitmap por frame
       → ObstacleDetectionViewModel.onFrameAnalyzed()
-          → MediaPipeObstacleClassifier.classify()   (:core-ml)
+          → YoloObstacleClassifier.classify()   (:core-ml — letterbox 320×320, Interpreter.run(),
+                                                   decode + NMS a mano sobre la salida [1,84,2100])
           → si cambió el obstáculo principal o pasaron >3 s:
               → SystemTtsAnnouncer.announce()          (:core-audio)
               → AlertHistoryRepository.record()        (:core-data, async, por lotes)
@@ -127,6 +128,9 @@ Faltan del esquema completo (Parte B §8.2): `feedback_ml`, `sesiones_navegacion
   wrapper) — `./gradlew :app:assembleDebug` genera `app/build/outputs/apk/debug/app-debug.apk`.
 - **Android SDK**: cmdline-tools vía scoop (`android-clt`), `build-tools` 34.0.0. Ruta en
   `local.properties` → `sdk.dir` (no versionado, es local a cada máquina).
+- **Export del modelo de ML**: Python 3.11 + `ultralytics` dentro de **WSL/Debian** (el export a
+  TFLite de Ultralytics no corre en Windows nativo). Comando completo y formato exacto de
+  entrada/salida del `.tflite` en `context.md` § "Cómo se exportó el modelo de core-ml".
 - **Instalación en dispositivo**: `adb install -r app-debug.apk` +
   `adb shell am start -n com.pampai.asistentemovilidad/.MainActivity`. Probado en un Samsung
   SM-S942B por USB (requiere depuración USB + autorizar la huella RSA en el celular).
@@ -137,9 +141,11 @@ Faltan del esquema completo (Parte B §8.2): `feedback_ml`, `sesiones_navegacion
 ### A.7 Qué falta para llegar al diseño completo de la Parte B
 
 Ver `context.md` § "Qué falta" para la lista viva (se actualiza más seguido que este documento).
-En resumen: `core-ble` real, el esquema de datos completo + sincronización con la nube, Sprint 2
-de ML (YOLO26-N / Depth Anything / SegFormer / detección de caídas), Piper TTS + Vosk ASR, y todo
-el backend en la nube — ninguna de esas piezas tiene código todavía.
+En resumen: `core-ble` real, el esquema de datos completo + sincronización con la nube, terminar
+Sprint 2 de ML (YOLO26-N ya está integrado pero es el checkpoint de fábrica sobre COCO — falta el
+fine-tuning con fotos reales de obstáculos/veredas, más Depth Anything V2 / SegFormer / detección
+de caídas), Piper TTS + Vosk ASR, y todo el backend en la nube — ninguna de esas piezas tiene
+código todavía.
 
 ---
 

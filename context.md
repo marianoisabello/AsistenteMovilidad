@@ -68,11 +68,21 @@ Sin bastón ni nube reales, pero con las 3 pantallas del wireframe original nave
    Ajustes — usa `NavHost` de Navigation Compose. Cada pantalla hija recibe un `onBack` y no
    depende del `NavController` directamente (queda desacoplada de `:app`).
 2. `ObstacleDetectionScreen` (`:feature-navigation`) abre la **cámara del teléfono** con CameraX
-   como reemplazo simulado del bastón (Sprint 1 del doc de selección de ML). Cada frame va a
-   `ObstacleDetectionViewModel.onFrameAnalyzed` → `MediaPipeObstacleClassifier` (`:core-ml`,
-   EfficientDet-Lite0 embebido en assets, sin red) → overlay de texto + anuncio por voz.
-   Cada alerta efectivamente anunciada se registra de forma async en `AlertHistoryRepository`
-   (`:core-data`) y respeta la velocidad de voz / nivel de detalle configurados en Ajustes.
+   como reemplazo simulado del bastón. Cada frame va a `ObstacleDetectionViewModel.onFrameAnalyzed`
+   → `YoloObstacleClassifier` (`:core-ml`, **YOLO26-N** exportado a TFLite INT8, Sprint 2 del doc
+   de selección de ML) → overlay de texto + anuncio por voz en español (`CocoLabels` traduce las
+   80 clases COCO; antes se anunciaban en inglés con voz en español, un bug real que se corrigió
+   de paso). Cada alerta efectivamente anunciada se registra de forma async en
+   `AlertHistoryRepository` (`:core-data`) y respeta la velocidad de voz / nivel de detalle
+   configurados en Ajustes.
+   YOLO26-N reemplazó a EfficientDet-Lite0 (Sprint 1) el 2026-08-05: se exportó con Ultralytics
+   dentro de WSL/Debian (el export a TFLite de Ultralytics no corre en Windows nativo) y se integró
+   con el `Interpreter` crudo de TFLite en vez de MediaPipe Tasks, porque el export INT8 desactiva
+   la cabeza NMS-free del modelo y no trae la metadata que espera el wrapper de alto nivel — el
+   letterbox, el decode de `[1, 84, 2100]` y el NMS se escribieron a mano en
+   `YoloObstacleClassifier.kt`. Sigue siendo el YOLO26-N "de fábrica" entrenado en COCO (80 clases
+   genéricas), **no** el fine-tuning con fotos de obstáculos/veredas reales que pide Sprint 2 — eso
+   sigue pendiente y es la palanca más grande para mejorar la precisión real.
 3. `SettingsScreen` (`:feature-settings`): slider de velocidad de voz, switch para incluir el lado
    del obstáculo en el anuncio, formulario de contacto de emergencia, y lista de "Últimas alertas"
    leída de Room. Todo persiste vía `UserPreferencesRepository` (DataStore) y
@@ -107,9 +117,11 @@ de persistencia/ajustes/SOS **sin bastón, sin BLE y sin el backend en la nube r
   `feedback_ml`, `sesiones_navegacion`, `zonas_riesgo`, `dispositivos`, `outbox` y `modelos_ml`
   del esquema completo de arquitectura.md §8.2, más la sincronización real con WorkManager (hoy no
   hay nube con la que sincronizar).
-- **Sprint 2 de ML**: migrar de EfficientDet-Lite0 a YOLO26-N afinado, sumar detector de
-  semáforos/cruces, Depth Anything V2, SegFormer-B0 (superficie caminable) y el detector de
-  caídas por IMU (hoy no hay IMU real, viene con el bastón).
+- **Sprint 2 de ML — falta terminar**: ya se migró a YOLO26-N (ver arriba), pero sigue siendo el
+  checkpoint de fábrica sobre COCO, no el *afinado con fotos reales de obstáculos/veredas* que
+  pide el documento — es la mejora con más impacto real en precisión pendiente. También faltan el
+  detector de semáforos/cruces, Depth Anything V2, SegFormer-B0 (superficie caminable) y el
+  detector de caídas por IMU (no hay IMU real, viene con el bastón).
 - **Voz**: reemplazar el TTS del sistema por Piper (es_ES/es_MX vía sherpa-onnx) y el
   reconocimiento de comandos por Vosk (hoy no hay ASR implementado en absoluto; la app es 100%
   táctil, no por voz como pide el wireframe original).
@@ -119,6 +131,30 @@ de persistencia/ajustes/SOS **sin bastón, sin BLE y sin el backend en la nube r
   `arquitectura.md` para el stack propuesto: FastAPI + PostgreSQL/PostGIS + pipeline de
   reentrenamiento).
 - **Fusión de sensores real** (ToF + IMU + cámara + GPS): hoy solo hay cámara.
+
+## Cómo se exportó el modelo de `core-ml`
+
+`core-ml/src/main/assets/models/yolo26n_int8.tflite` (2.8 MB) se generó así — reproducible en
+cualquier máquina con WSL, no requiere GPU:
+
+```bash
+# El export a TFLite de Ultralytics NO corre en Windows nativo (solo Linux x86/macOS),
+# por eso se usó WSL. Dentro de la distro (ejemplo con Debian):
+pip install --user --break-system-packages ultralytics litert-torch ai-edge-litert
+python3 -c "
+from ultralytics import YOLO
+m = YOLO('yolo26n.pt')  # se descarga solo la primera vez
+m.export(format='tflite', int8=True, imgsz=320)
+"
+# copiar el .tflite resultante a core-ml/src/main/assets/models/
+```
+
+Formato real del modelo exportado (confirmado inspeccionando el `.tflite` con
+`ai_edge_litert.interpreter.Interpreter`, no asumido): entrada `[1, 3, 320, 320]` float32 NCHW
+(canales primero, normalizado 0..1 — no es el NHWC habitual en modelos mobile), salida
+`[1, 84, 2100]` float32 donde las primeras 4 filas son la caja `(cx, cy, w, h)` ya normalizada
+0..1 y las 80 siguientes son los scores por clase COCO ya con sigmoide aplicado. El export INT8
+desactiva la cabeza NMS-free del modelo, así que `YoloObstacleClassifier.kt` hace el NMS a mano.
 
 ## Cómo compilar
 
@@ -144,9 +180,14 @@ librerías nativas de MediaPipe). Si al recompilar aparece
 - La primera versión (solo cámara + voz) se instaló y el usuario confirmó que detecta objetos y
   anuncia por voz correctamente.
 - La versión con navegación completa (Inicio/SOS/Ajustes + Room/DataStore) y la de accesibilidad
-  (botones grandes + menús hablados) se instalaron y abrieron sin errores en el mismo dispositivo;
-  la confirmación de que el flujo completo "se siente bien" (volumen, tamaño de botones, que se
-  escuchen los anuncios) queda a criterio del usuario en la próxima prueba.
+  (botones grandes + menús hablados) se instalaron, y el usuario confirmó que se escuchan bien y
+  los botones son cómodos de tocar sin mirar. Reportó que la **detección con EfficientDet-Lite0
+  "lee mal" los obstáculos**, lo que motivó la migración a YOLO26-N.
+- La versión con `YoloObstacleClassifier` (YOLO26-N) se instaló sin errores; el logcat confirma
+  que el modelo TFLite se inicializa bien (delegado XNNPACK activo) y que CameraX abre/cierra sin
+  excepciones. **Todavía no hay confirmación del usuario sobre si la precisión mejoró** en el uso
+  real — es de fábrica sobre COCO, no afinado con fotos de obstáculos reales, así que puede seguir
+  sin ser suficientemente preciso (ver "Qué falta").
 
 ## Fuente de verdad si algo no coincide
 

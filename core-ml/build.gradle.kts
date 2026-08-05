@@ -36,7 +36,7 @@ dependencies {
     implementation(project(":core-common"))
     implementation(libs.core.ktx)
     implementation(libs.kotlinx.coroutines.android)
-    implementation(libs.mediapipe.tasks.vision)
+    implementation(libs.tflite)
 
     testImplementation(libs.junit)
     androidTestImplementation(libs.androidx.junit)

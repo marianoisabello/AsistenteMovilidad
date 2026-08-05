@@ -6,7 +6,7 @@ import androidx.lifecycle.ViewModelProvider
 import com.pampai.asistentemovilidad.core.audio.SystemTtsAnnouncer
 import com.pampai.asistentemovilidad.core.data.AlertHistoryRepository
 import com.pampai.asistentemovilidad.core.data.settings.UserPreferencesRepository
-import com.pampai.asistentemovilidad.core.ml.MediaPipeObstacleClassifier
+import com.pampai.asistentemovilidad.core.ml.YoloObstacleClassifier
 
 class ObstacleDetectionViewModelFactory(
     private val appContext: Context,
@@ -14,7 +14,7 @@ class ObstacleDetectionViewModelFactory(
     override fun <T : ViewModel> create(modelClass: Class<T>): T {
         @Suppress("UNCHECKED_CAST")
         return ObstacleDetectionViewModel(
-            classifier = MediaPipeObstacleClassifier(appContext),
+            classifier = YoloObstacleClassifier(appContext),
             announcer = SystemTtsAnnouncer(appContext),
             alertHistory = AlertHistoryRepository(appContext),
             userPreferences = UserPreferencesRepository(appContext),
