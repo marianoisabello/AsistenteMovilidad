@@ -18,12 +18,12 @@ jobs:
           distribution: temurin
           java-version: "17"
 
-      - uses: android-actions/setup-android@v3
-
       - uses: gradle/actions/setup-gradle@v4
 
+      # ubuntu-latest ya trae el SDK de Android ($ANDROID_HOME) con licencias aceptadas.
       - name: Compilar APK de debug
         run: |
+          echo "sdk.dir=$ANDROID_HOME" > local.properties
           chmod +x gradlew
           ./gradlew :app:assembleDebug --stacktrace
 
