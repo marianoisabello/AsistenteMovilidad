@@ -53,6 +53,7 @@ fun ObstacleDetectionScreen(modifier: Modifier = Modifier, onBack: (() -> Unit)?
     val viewModelFactory = remember { ObstacleDetectionViewModelFactory(appContext) }
     val viewModel: ObstacleDetectionViewModel = viewModel(factory = viewModelFactory)
     val detections by viewModel.detections.collectAsStateWithLifecycle()
+    val latency by viewModel.latency.collectAsStateWithLifecycle()
 
     var hasCameraPermission by remember {
         mutableStateOf(
@@ -87,6 +88,18 @@ fun ObstacleDetectionScreen(modifier: Modifier = Modifier, onBack: (() -> Unit)?
                     .align(Alignment.BottomStart)
                     .padding(16.dp),
             )
+            latency?.let { stats ->
+                // Overlay de debug: solo visual, no lo lee TalkBack como contenido principal.
+                Text(
+                    text = "IA ${stats.p50Ms} ms · p95 ${stats.p95Ms} ms",
+                    color = Color.White,
+                    fontSize = 12.sp,
+                    modifier = Modifier
+                        .align(Alignment.TopEnd)
+                        .background(Color.Black.copy(alpha = 0.5f))
+                        .padding(horizontal = 6.dp, vertical = 2.dp),
+                )
+            }
             if (onBack != null) {
                 TextButton(
                     onClick = {

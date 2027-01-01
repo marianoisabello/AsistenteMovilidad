@@ -16,17 +16,22 @@ import kotlin.math.roundToInt
 import org.tensorflow.lite.Interpreter
 
 /**
- * Sprint 2 de Seleccion_Algoritmos_ML_App_Movil.docx: YOLO26-N afinado en vez
- * de EfficientDet-Lite0. Acá todavía es el YOLO26-N "de fábrica" (COCO, sin
- * reentrenar con fotos de obstáculos reales) exportado a TFLite INT8 desde
- * Ultralytics — mejora velocidad/arquitectura respecto al Sprint 1, pero la
- * precisión en obstáculos de vereda específicos sigue limitada a las 80
- * clases de COCO hasta que se haga el fine-tuning que describe el documento.
+ * YOLO26-N (COCO, 80 clases) exportado a TFLite con Ultralytics.
  *
- * El export INT8 de LiteRT-Torch desactiva la cabeza NMS-free del modelo
- * ("disabling end2end branch"), así que acá se hace letterbox, decode y NMS
- * a mano con el `Interpreter` crudo de TFLite en vez del wrapper de alto
- * nivel de MediaPipe Tasks (que espera metadata que este export no trae).
+ * Modelo actual: `yolo26n_w8a32_480.tflite` — pesos INT8 + activaciones float32
+ * ("dynamic range quantization", `quantize='w8a32'`) a 480×480. Reemplaza al export
+ * INT8 completo a 320×320, que cuantizaba también la salida: los scores quedaban
+ * topeados en 0.499 con solo ~16 valores posibles, así que el modelo no podía
+ * distinguir una detección segura de una dudosa (ver context.md, "Precisión de
+ * detección"). Medido sobre COCO128 con esta misma lógica de decode/NMS:
+ * mAP50-95 0.35 → 0.46 y anuncios de clase equivocada 8 → 2 sobre 128 imágenes.
+ *
+ * El tamaño de entrada y la cantidad de anclas se leen del propio modelo, así que
+ * cambiar el `.tflite` por otro export de YOLO (320/480/640, o un fine-tuning con
+ * otras clases y la misma forma de salida) no requiere tocar constantes.
+ *
+ * El export desactiva la cabeza NMS-free del modelo, así que letterbox, decode y
+ * NMS se hacen a mano con el `Interpreter` crudo de TFLite.
  */
 class YoloObstacleClassifier(context: Context) : ObstacleClassifier {
 
@@ -35,35 +40,55 @@ class YoloObstacleClassifier(context: Context) : ObstacleClassifier {
         Interpreter.Options().apply { setNumThreads(4) },
     )
 
+    // Entrada NCHW [1, 3, S, S] y salida [1, 4 + clases, anclas], leídas del modelo.
+    private val inputSize: Int = interpreter.getInputTensor(0).shape()[2]
+    private val numAttributes: Int = interpreter.getOutputTensor(0).shape()[1]
+    private val numAnchors: Int = interpreter.getOutputTensor(0).shape()[2]
+    private val numClasses: Int = numAttributes - 4
+
+    // Buffers reutilizados entre frames: evita alocar ~3 MB por frame y la
+    // presión de GC que eso mete en el camino crítico.
+    private val inputBuffer: ByteBuffer = ByteBuffer
+        .allocateDirect(3 * inputSize * inputSize * 4)
+        .order(ByteOrder.nativeOrder())
+    private val outputBuffer: ByteBuffer = ByteBuffer
+        .allocateDirect(numAttributes * numAnchors * 4)
+        .order(ByteOrder.nativeOrder())
+    private val pixels = IntArray(inputSize * inputSize)
+    private val raw = FloatArray(numAttributes * numAnchors)
+
+    // La cámara puede entregar un último frame después de que el ViewModel cerró el
+    // clasificador; sin este flag, `interpreter.run` sobre un intérprete cerrado crashea.
+    private var closed = false
+
+    @Synchronized
     override fun classify(frame: Bitmap): List<DetectedObstacle> {
+        if (closed) return emptyList()
         val letterboxed = letterbox(frame)
-        val input = toChwBuffer(letterboxed.bitmap)
-        val output = ByteBuffer
-            .allocateDirect(NUM_ATTRIBUTES * NUM_ANCHORS * 4)
-            .order(ByteOrder.nativeOrder())
+        fillChwBuffer(letterboxed.bitmap)
 
-        interpreter.run(input, output)
-        output.rewind()
-        val raw = FloatArray(NUM_ATTRIBUTES * NUM_ANCHORS)
-        output.asFloatBuffer().get(raw)
+        outputBuffer.rewind()
+        interpreter.run(inputBuffer, outputBuffer)
+        outputBuffer.rewind()
+        outputBuffer.asFloatBuffer().get(raw)
 
-        return decode(raw, frame.width, frame.height, letterboxed)
+        return decode(frame.width, frame.height, letterboxed)
     }
 
-    override fun close() = interpreter.close()
+    @Synchronized
+    override fun close() {
+        if (closed) return
+        closed = true
+        interpreter.close()
+    }
 
-    private fun decode(
-        raw: FloatArray,
-        origWidth: Int,
-        origHeight: Int,
-        letterboxed: Letterbox,
-    ): List<DetectedObstacle> {
+    private fun decode(origWidth: Int, origHeight: Int, letterboxed: Letterbox): List<DetectedObstacle> {
         val candidates = ArrayList<Candidate>()
-        for (anchor in 0 until NUM_ANCHORS) {
+        for (anchor in 0 until numAnchors) {
             var bestScore = 0f
             var bestClass = -1
-            for (cls in 0 until NUM_CLASSES) {
-                val score = raw[(4 + cls) * NUM_ANCHORS + anchor]
+            for (cls in 0 until numClasses) {
+                val score = raw[(4 + cls) * numAnchors + anchor]
                 if (score > bestScore) {
                     bestScore = score
                     bestClass = cls
@@ -71,10 +96,10 @@ class YoloObstacleClassifier(context: Context) : ObstacleClassifier {
             }
             if (bestScore < SCORE_THRESHOLD || bestClass < 0) continue
 
-            val cx = raw[0 * NUM_ANCHORS + anchor] * INPUT_SIZE
-            val cy = raw[1 * NUM_ANCHORS + anchor] * INPUT_SIZE
-            val w = raw[2 * NUM_ANCHORS + anchor] * INPUT_SIZE
-            val h = raw[3 * NUM_ANCHORS + anchor] * INPUT_SIZE
+            val cx = raw[0 * numAnchors + anchor] * inputSize
+            val cy = raw[1 * numAnchors + anchor] * inputSize
+            val w = raw[2 * numAnchors + anchor] * inputSize
+            val h = raw[3 * numAnchors + anchor] * inputSize
 
             // Deshace el letterbox para volver a coordenadas del frame original.
             val left = (cx - w / 2f - letterboxed.padX) / letterboxed.scale
@@ -122,16 +147,16 @@ class YoloObstacleClassifier(context: Context) : ObstacleClassifier {
         return if (union <= 0f) 0f else interArea / union
     }
 
-    /** Redimensiona preservando el aspect ratio y rellena a 320×320, como espera YOLO. */
+    /** Redimensiona preservando el aspect ratio y rellena a S×S con gris 114, como espera YOLO. */
     private fun letterbox(src: Bitmap): Letterbox {
-        val scale = min(INPUT_SIZE.toFloat() / src.width, INPUT_SIZE.toFloat() / src.height)
+        val scale = min(inputSize.toFloat() / src.width, inputSize.toFloat() / src.height)
         val newW = (src.width * scale).roundToInt().coerceAtLeast(1)
         val newH = (src.height * scale).roundToInt().coerceAtLeast(1)
         val resized = Bitmap.createScaledBitmap(src, newW, newH, true)
 
-        val padded = Bitmap.createBitmap(INPUT_SIZE, INPUT_SIZE, Bitmap.Config.ARGB_8888)
-        val padX = (INPUT_SIZE - newW) / 2f
-        val padY = (INPUT_SIZE - newH) / 2f
+        val padded = Bitmap.createBitmap(inputSize, inputSize, Bitmap.Config.ARGB_8888)
+        val padX = (inputSize - newW) / 2f
+        val padY = (inputSize - newH) / 2f
         Canvas(padded).apply {
             drawColor(Color.rgb(114, 114, 114))
             drawBitmap(resized, padX, padY, null)
@@ -140,18 +165,13 @@ class YoloObstacleClassifier(context: Context) : ObstacleClassifier {
     }
 
     /** NCHW float32 0..1: primero todo el plano R, después G, después B. */
-    private fun toChwBuffer(bitmap: Bitmap): ByteBuffer {
-        val buffer = ByteBuffer
-            .allocateDirect(3 * INPUT_SIZE * INPUT_SIZE * 4)
-            .order(ByteOrder.nativeOrder())
-        val pixels = IntArray(INPUT_SIZE * INPUT_SIZE)
-        bitmap.getPixels(pixels, 0, INPUT_SIZE, 0, 0, INPUT_SIZE, INPUT_SIZE)
-
-        for (p in pixels) buffer.putFloat(((p shr 16) and 0xFF) / 255f) // R
-        for (p in pixels) buffer.putFloat(((p shr 8) and 0xFF) / 255f) // G
-        for (p in pixels) buffer.putFloat((p and 0xFF) / 255f) // B
-        buffer.rewind()
-        return buffer
+    private fun fillChwBuffer(bitmap: Bitmap) {
+        inputBuffer.rewind()
+        bitmap.getPixels(pixels, 0, inputSize, 0, 0, inputSize, inputSize)
+        for (p in pixels) inputBuffer.putFloat(((p shr 16) and 0xFF) / 255f) // R
+        for (p in pixels) inputBuffer.putFloat(((p shr 8) and 0xFF) / 255f) // G
+        for (p in pixels) inputBuffer.putFloat((p and 0xFF) / 255f) // B
+        inputBuffer.rewind()
     }
 
     private fun loadModelFile(context: Context): MappedByteBuffer {
@@ -177,12 +197,12 @@ class YoloObstacleClassifier(context: Context) : ObstacleClassifier {
     )
 
     private companion object {
-        const val MODEL_ASSET_PATH = "models/yolo26n_int8.tflite"
-        const val INPUT_SIZE = 320
-        const val NUM_ANCHORS = 2100
-        const val NUM_CLASSES = 80
-        const val NUM_ATTRIBUTES = 4 + NUM_CLASSES
-        const val SCORE_THRESHOLD = 0.35f
+        const val MODEL_ASSET_PATH = "models/yolo26n_w8a32_480.tflite"
+
+        // Elegido con el usuario (2027-01-01). Medido en COCO128 con la lógica de la app:
+        // 0.5 → 2 anuncios falsos / 4% de obstáculos callados; 0.7 → 1 / 11%;
+        // 0.9 → 0 / 68% (demasiados obstáculos reales sin anunciar). Ver context.md.
+        const val SCORE_THRESHOLD = 0.7f
         const val IOU_THRESHOLD = 0.45f
         const val MAX_RESULTS = 5
     }
