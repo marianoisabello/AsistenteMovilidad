@@ -69,7 +69,7 @@ Sin bastón ni nube reales, pero con las 3 pantallas del wireframe original nave
    depende del `NavController` directamente (queda desacoplada de `:app`).
 2. `ObstacleDetectionScreen` (`:feature-navigation`) abre la **cámara del teléfono** con CameraX
    como reemplazo simulado del bastón. Cada frame va a `ObstacleDetectionViewModel.onFrameAnalyzed`
-   → `YoloObstacleClassifier` (`:core-ml`, **YOLO26-N** exportado a TFLite INT8, Sprint 2 del doc
+   → `YoloObstacleClassifier` (`:core-ml`, **YOLO26-N** exportado a TFLite w8a32 480×480, Sprint 2 del doc
    de selección de ML) → overlay de texto + anuncio por voz en español (`CocoLabels` traduce las
    80 clases COCO; antes se anunciaban en inglés con voz en español, un bug real que se corrigió
    de paso). Cada alerta efectivamente anunciada se registra de forma async en
@@ -134,27 +134,54 @@ de persistencia/ajustes/SOS **sin bastón, sin BLE y sin el backend en la nube r
 
 ## Cómo se exportó el modelo de `core-ml`
 
-`core-ml/src/main/assets/models/yolo26n_int8.tflite` (2.8 MB) se generó así — reproducible en
-cualquier máquina con WSL, no requiere GPU:
+`core-ml/src/main/assets/models/yolo26n_w8a32_480.tflite` (2.8 MB) — YOLO26-N de fábrica (COCO),
+pesos INT8 + activaciones float32 ("dynamic range quantization") a 480×480. Se generó así en
+Linux (el export a TFLite de Ultralytics no corre en Windows nativo; en Windows usar WSL):
 
 ```bash
-# El export a TFLite de Ultralytics NO corre en Windows nativo (solo Linux x86/macOS),
-# por eso se usó WSL. Dentro de la distro (ejemplo con Debian):
 pip install --user --break-system-packages ultralytics litert-torch ai-edge-litert
 python3 -c "
 from ultralytics import YOLO
 m = YOLO('yolo26n.pt')  # se descarga solo la primera vez
-m.export(format='tflite', int8=True, imgsz=320)
+m.export(format='tflite', quantize='w8a32', imgsz=480)
 "
-# copiar el .tflite resultante a core-ml/src/main/assets/models/
+# copiar el .tflite resultante a core-ml/src/main/assets/models/yolo26n_w8a32_480.tflite
 ```
 
-Formato real del modelo exportado (confirmado inspeccionando el `.tflite` con
-`ai_edge_litert.interpreter.Interpreter`, no asumido): entrada `[1, 3, 320, 320]` float32 NCHW
-(canales primero, normalizado 0..1 — no es el NHWC habitual en modelos mobile), salida
-`[1, 84, 2100]` float32 donde las primeras 4 filas son la caja `(cx, cy, w, h)` ya normalizada
-0..1 y las 80 siguientes son los scores por clase COCO ya con sigmoide aplicado. El export INT8
-desactiva la cabeza NMS-free del modelo, así que `YoloObstacleClassifier.kt` hace el NMS a mano.
+Formato (confirmado inspeccionando el `.tflite` con `ai_edge_litert.interpreter.Interpreter`):
+entrada `[1, 3, S, S]` float32 NCHW normalizada 0..1, salida `[1, 84, N]` float32 — 4 filas de
+caja `(cx, cy, w, h)` normalizada 0..1 + 80 scores COCO con sigmoide. Para S=480, N=4725.
+`YoloObstacleClassifier.kt` **lee S y N del propio modelo**, así que cambiar a otro export de
+YOLO (320/480/640 o un fine-tuning con la misma forma de salida) no requiere tocar código. El
+export desactiva la cabeza NMS-free, así que el NMS se hace a mano.
+
+### Precisión de detección (2027-01-01) — por qué se cambió el export INT8 a 320
+
+El usuario reportó que la app anunciaba una mesa y una banqueta como "auto". Diagnóstico:
+el modelo anterior (`yolo26n_int8.tflite`, INT8 completo a 320×320) cuantizaba también la
+salida, y sus scores quedaban **topeados en 0.499 con solo ~16 valores posibles**: no podía
+distinguir una detección segura de una dudosa, y con el umbral en 0.35 anunciaba ruido.
+
+Medición sobre COCO128 (128 imágenes), replicando en Python la lógica exacta de la app
+(letterbox gris 114, decode, NMS por clase, top-1 = lo que se anuncia). Latencia = CPU x86 del
+entorno de prueba, 4 hilos — en el teléfono hay que confirmarla con el overlay de debug:
+
+| Modelo | Tamaño | mAP50-95 | Anuncios de clase equivocada | Latencia CPU p50 |
+|---|---|---|---|---|
+| INT8 320 (anterior) | 2.9 MB | 0.350 | 8 / 128 (umbral 0.35) | 5 ms |
+| w8a32 320 | 2.8 MB | 0.389 | 5 / 128 (umbral 0.5) | 20 ms |
+| **w8a32 480 (actual)** | **2.8 MB** | **0.460** | **2 / 128 (umbral 0.5)** | **35 ms** |
+| w8a32 640 | 2.9 MB | 0.469 | 2 / 128 (umbral 0.5) | 50 ms |
+| FP32 640 | 9.9 MB | 0.480 | 1 / 128 (umbral 0.5) | 46 ms |
+
+Cambios aplicados junto con el modelo: umbral de score 0.35 → 0.5; el ViewModel solo anuncia un
+objeto si fue el top-1 en 2 de los últimos 3 frames (filtra falsos positivos de un frame); buffers
+de entrada/salida reutilizados entre frames; guarda contra `classify` después de `close`; p50/p95
+de latencia de inferencia en logcat (tag `ObstacleDetection`) y en un overlay chico arriba a la
+derecha de la pantalla de detección.
+
+Esto mejora lo que COCO ya conoce (personas, autos, bicis, sillas, mesas, bancos), pero **no**
+agrega pozos, cordones ni veredas rotas: para eso sigue pendiente el fine-tuning (Sprint 2).
 
 ## Cómo compilar
 
@@ -183,11 +210,13 @@ librerías nativas de MediaPipe). Si al recompilar aparece
   (botones grandes + menús hablados) se instalaron, y el usuario confirmó que se escuchan bien y
   los botones son cómodos de tocar sin mirar. Reportó que la **detección con EfficientDet-Lite0
   "lee mal" los obstáculos**, lo que motivó la migración a YOLO26-N.
-- La versión con `YoloObstacleClassifier` (YOLO26-N) se instaló sin errores; el logcat confirma
+- La versión con `YoloObstacleClassifier` (YOLO26-N INT8 320) se instaló sin errores; el logcat confirma
   que el modelo TFLite se inicializa bien (delegado XNNPACK activo) y que CameraX abre/cierra sin
   excepciones. **Todavía no hay confirmación del usuario sobre si la precisión mejoró** en el uso
   real — es de fábrica sobre COCO, no afinado con fotos de obstáculos reales, así que puede seguir
-  sin ser suficientemente preciso (ver "Qué falta").
+  sin ser suficientemente preciso (ver "Qué falta"). El usuario después reportó que confundía una
+  mesa y una banqueta con autos → se cambió al export w8a32 480 (ver "Precisión de detección").
+  **Pendiente**: compilar y probar esa versión en el teléfono (se hizo sin Android SDK disponible).
 
 ## Fuente de verdad si algo no coincide
 
