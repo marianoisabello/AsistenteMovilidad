@@ -174,7 +174,11 @@ entorno de prueba, 4 hilos — en el teléfono hay que confirmarla con el overla
 | w8a32 640 | 2.9 MB | 0.469 | 2 / 128 (umbral 0.5) | 50 ms |
 | FP32 640 | 9.9 MB | 0.480 | 1 / 128 (umbral 0.5) | 46 ms |
 
-Cambios aplicados junto con el modelo: umbral de score 0.35 → 0.5; el ViewModel solo anuncia un
+Umbral de score elegido con el usuario: **0.7** (medido con el modelo actual en COCO128 —
+0.5: 121 aciertos / 2 falsos / 5 callados; 0.7: 113 / 1 / 14; 0.8: 85 / 1 / 42; 0.9: 41 / 0 / 87.
+Se descartó 0.9 porque calla 2 de cada 3 obstáculos reales).
+
+Cambios aplicados junto con el modelo: umbral de score 0.35 → 0.7; el ViewModel solo anuncia un
 objeto si fue el top-1 en 2 de los últimos 3 frames (filtra falsos positivos de un frame); buffers
 de entrada/salida reutilizados entre frames; guarda contra `classify` después de `close`; p50/p95
 de latencia de inferencia en logcat (tag `ObstacleDetection`) y en un overlay chico arriba a la

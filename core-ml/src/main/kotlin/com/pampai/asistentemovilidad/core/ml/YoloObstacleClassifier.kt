@@ -199,9 +199,10 @@ class YoloObstacleClassifier(context: Context) : ObstacleClassifier {
     private companion object {
         const val MODEL_ASSET_PATH = "models/yolo26n_w8a32_480.tflite"
 
-        // Con el modelo nuevo los scores llegan a ~0.95 en detecciones claras; 0.5 deja
-        // afuera las dudosas. (Con el INT8 anterior 0.5 no dejaba pasar nada: topeaba en 0.499.)
-        const val SCORE_THRESHOLD = 0.5f
+        // Elegido con el usuario (2027-01-01). Medido en COCO128 con la lógica de la app:
+        // 0.5 → 2 anuncios falsos / 4% de obstáculos callados; 0.7 → 1 / 11%;
+        // 0.9 → 0 / 68% (demasiados obstáculos reales sin anunciar). Ver context.md.
+        const val SCORE_THRESHOLD = 0.7f
         const val IOU_THRESHOLD = 0.45f
         const val MAX_RESULTS = 5
     }
